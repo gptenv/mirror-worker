@@ -254,6 +254,7 @@ export class ConversationStreamReducer {
   private displayHidden = false;
   private lastPath = "";
   private lastOp = "";
+  private lastCursorPatch: string | undefined;
   private currentMessage: Record<string, unknown> | null = null;
   private currentMessageId: string | null = null;
   private currentAssistantId: string | null = null;
@@ -275,6 +276,15 @@ export class ConversationStreamReducer {
       path: this.lastPath,
       op: this.lastOp,
     });
+    if (event.kind === "patch") {
+      // Applying the same append or batch twice can duplicate text. Skip only
+      // an identical retransmission of the most recent cursor-tagged patch.
+      // Distinct cursors and patches without a cursor may repeat text on purpose.
+      const trackReplay = Number.isSafeInteger(event.event.c) &&
+        (event.event.o === "append" || event.event.o === "patch");
+      if (trackReplay && payload === this.lastCursorPatch) return event;
+      this.lastCursorPatch = trackReplay ? payload : undefined;
+    }
     this.apply(event);
     if ((event.kind === "typed" || event.kind === "unknown") && isPlainObject(event.raw)) {
       if (typeof event.raw.error_code === "string") this.errorCode = event.raw.error_code;

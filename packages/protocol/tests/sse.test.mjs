@@ -457,6 +457,28 @@ test("unterminated frames are returned once and numeric patch cursors survive pa
   assert.equal(reducer.feed('{"p":"","o":"add","v":{},"c":7}').event.c, 7);
 });
 
+test("cursor-tagged patch replays preserve the text from real repeated appends", () => {
+  const reducer = new ConversationStreamReducer();
+  const append = { p: "/message/content/parts/0", o: "append" };
+  const feed = (frame) => {
+    reducer.feed(JSON.stringify(frame));
+    return reducer.drainEvents().filter(event => event.kind === "assistant_text");
+  };
+  feed({ p: "", o: "add", v: { message: { id: "replay", author: { role: "assistant" }, content: { parts: [""] } } } });
+  const first = { ...append, c: 0, v: "ha" };
+  assert.equal(feed(first).length, 1);
+  feed({ type: "message_marker", marker: "progress" });
+  assert.deepEqual(feed(first), []);
+  assert.equal(feed({ c: 1, v: "ha" }).length, 1);
+  assert.equal(feed({ c: 1, v: "!" }).length, 1);
+  assert.equal(feed({ v: "!" }).length, 1);
+  assert.equal(feed({ v: "!" }).length, 1);
+  const batch = { p: "", o: "patch", c: 2, v: [{ ...append, v: " done." }] };
+  assert.equal(feed(batch).length, 1);
+  assert.deepEqual(feed(batch), []);
+  assert.equal(reducer.text, "haha!!! done.");
+});
+
 test("partial and tool messages tolerate missing authors, content, and identifiers", () => {
   for (const message of [
     {}, { author: null, content: null }, { author: { role: "tool" } },

@@ -5,7 +5,14 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { stubBackend } from '../../apps/server/tests/helpers/backend.mjs';
+import { assistantAddFrame, stubBackend } from '../../apps/server/tests/helpers/backend.mjs';
+
+const replayedToolResult = 'Cursor replay regression tool result';
+const answerFragments = [
+  'Okay,', ' the browser action completed.', '\n\nHere is the report. ',
+  ...Array.from({ length: 80 }, (_, index) => `Item ${index} was returned by the action. `),
+  'End. ', 'Goodbye. ', 'Goodbye. ',
+];
 
 // The production bundle runs unchanged in workerd: real cloudflare:node HTTP
 // adaptation, Durable Object SQL and AsyncLocalStorage. Only external services
@@ -24,7 +31,23 @@ test.describe('worker / local workerd acceptance', { timeout: 120_000 }, () => {
     const configPath = path.join(directory, 'wrangler.json');
     writeFileSync(configPath, JSON.stringify({ name: 'mirror-local-acceptance', main: path.resolve(production.main), compatibility_date: production.compatibility_date, compatibility_flags: production.compatibility_flags, durable_objects: production.durable_objects, migrations: production.migrations }));
     if (!process.env.MIRROR_TEST_BUNDLE_DIR) execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'deploy', '--config', configPath, '--dry-run', '--outdir', path.join(directory, 'bundle')], { env, stdio: 'pipe', timeout: 60_000 });
-    const backend = stubBackend('fixture-owner');
+    const backend = stubBackend('fixture-owner', {
+      turnFrames: (body, turn) => {
+        const conversationId = body?.conversation_id ?? `upstream-${turn}`;
+        if (!JSON.stringify(body?.messages).includes(replayedToolResult)) {
+          return [assistantAddFrame(conversationId, `assistant-${turn}`, `reply-${turn}`), '[DONE]'];
+        }
+        const patch = { p: '/message/content/parts/0', o: 'append' };
+        return [
+          assistantAddFrame(conversationId, `assistant-${turn}`, ''),
+          ...answerFragments.flatMap((text, index) => {
+            const frame = { ...(index === 0 ? patch : {}), c: index + 1, v: text };
+            return [frame, frame];
+          }),
+          '[DONE]',
+        ];
+      },
+    });
     options = convertV4MiniflareOptions({ host: '127.0.0.1', workers: [{
       name: 'mirror-local-acceptance', modules: true,
       scriptPath: path.join(process.env.MIRROR_TEST_BUNDLE_DIR || path.join(directory, 'bundle'), 'cloudflare-worker.js'), modulesRoot: process.env.MIRROR_TEST_BUNDLE_DIR || path.join(directory, 'bundle'),
@@ -216,6 +239,35 @@ test.describe('worker / local workerd acceptance', { timeout: 120_000 }, () => {
       const exported = await request(`/api/conversations/${id}/export?format=json`, { headers: owner });
       assert.equal(exported.status, 200);
       assert.match(await exported.text(), /Synthetic local prompt/);
+    }
+  });
+
+  test('identical upstream patch replays do not corrupt long tool follow-ups in JSON or SSE', async () => {
+    const call = { id: 'call_replay_fixture', type: 'function', function: { name: 'fixture_tool', arguments: '{}' } };
+    const messages = [
+      { role: 'user', content: 'Run the fixture tool.' },
+      { role: 'assistant', content: null, tool_calls: [call] },
+      { role: 'tool', tool_call_id: call.id, name: 'fixture_tool', content: replayedToolResult },
+    ];
+    for (const stream of [false, true]) {
+      const completion = await request('/v1/chat/completions', {
+        method: 'POST', headers: { ...owner, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'auto', messages, stream, store: false,
+          tools: [{ type: 'function', function: { name: 'fixture_tool', parameters: { type: 'object' } } }],
+          tool_choice: 'auto',
+        }),
+      });
+      const body = await completion.text();
+      assert.equal(completion.status, 200, body.slice(0, 300));
+      assert.doesNotMatch(body, /"error":/);
+      const text = stream
+        ? body.split('\n').filter(line => line.startsWith('data: {'))
+          .map(line => JSON.parse(line.slice(6)).choices[0]?.delta?.content ?? '').join('')
+        : JSON.parse(body).choices[0].message.content;
+      const expected = answerFragments.join('');
+      assert.equal(text.slice(0, 63), expected.slice(0, 63), `unexpected start with stream=${stream}`);
+      assert.equal(text, expected, `incorrect answer with stream=${stream}`);
     }
   });
 
