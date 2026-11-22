@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { assistantAddFrame, stubBackend } from '../../apps/server/tests/helpers/backend.mjs';
 
 const replayedToolResult = 'Cursor replay regression tool result';
+const browserReplayPrompt = 'Discover the manifest API for the Morph replay fixture.';
 const answerFragments = [
   'Okay,', ' the browser action completed.', '\n\nHere is the report. ',
   ...Array.from({ length: 80 }, (_, index) => `Item ${index} was returned by the action. `),
@@ -34,16 +35,30 @@ test.describe('worker / local workerd acceptance', { timeout: 120_000 }, () => {
     const backend = stubBackend('fixture-owner', {
       turnFrames: (body, turn) => {
         const conversationId = body?.conversation_id ?? `upstream-${turn}`;
-        if (!JSON.stringify(body?.messages).includes(replayedToolResult)) {
+        const upstreamPrompt = JSON.stringify(body?.messages ?? []);
+        if (upstreamPrompt.includes(browserReplayPrompt)) {
+          const toolCall = { id: 'call_morph_replay', type: 'function', function: {
+            name: 'discover_browser_capabilities', arguments: JSON.stringify({ prefix: 'runtime.getManifest', limit: 1 }),
+          } };
+          return [assistantAddFrame(conversationId, `assistant-${turn}`, JSON.stringify({ tool_calls: [toolCall] })), '[DONE]'];
+        }
+        if (!upstreamPrompt.includes(replayedToolResult) && !upstreamPrompt.includes('Complete bundled browser API declaration catalog')) {
           return [assistantAddFrame(conversationId, `assistant-${turn}`, `reply-${turn}`), '[DONE]'];
         }
         const patch = { p: '/message/content/parts/0', o: 'append' };
+        const assistant = assistantAddFrame(conversationId, `assistant-${turn}`, '');
+        assistant.v.message.status = 'in_progress';
         return [
-          assistantAddFrame(conversationId, `assistant-${turn}`, ''),
+          assistant,
           ...answerFragments.flatMap((text, index) => {
-            const frame = { ...(index === 0 ? patch : {}), c: index + 1, v: text };
-            return [frame, frame];
+            const statusBetweenCopies = index % 7 === 2;
+            const needsExplicitPath = index === 0 || statusBetweenCopies || index % 7 === 3;
+            const frame = { ...(needsExplicitPath ? patch : {}), c: index + 1, v: text };
+            return statusBetweenCopies
+              ? [frame, { p: '/message/status', o: 'replace', v: 'in_progress' }, frame]
+              : [frame, frame];
           }),
+          { p: '/message/status', o: 'replace', v: 'finished_successfully' },
           '[DONE]',
         ];
       },
@@ -242,7 +257,7 @@ test.describe('worker / local workerd acceptance', { timeout: 120_000 }, () => {
     }
   });
 
-  test('identical upstream patch replays do not corrupt long tool follow-ups in JSON or SSE', async () => {
+  test('identical upstream patch replays around status events do not corrupt long tool follow-ups in JSON or SSE', async () => {
     const call = { id: 'call_replay_fixture', type: 'function', function: { name: 'fixture_tool', arguments: '{}' } };
     const messages = [
       { role: 'user', content: 'Run the fixture tool.' },
@@ -268,6 +283,59 @@ test.describe('worker / local workerd acceptance', { timeout: 120_000 }, () => {
       const expected = answerFragments.join('');
       assert.equal(text.slice(0, 63), expected.slice(0, 63), `unexpected start with stream=${stream}`);
       assert.equal(text, expected, `incorrect answer with stream=${stream}`);
+    }
+  });
+
+  test('packaged Morph saves and renders the exact reply from the local Worker after automatic discovery', {
+    skip: process.env.MIRROR_TEST_MORPH_EXTENSION ? false : 'Set MIRROR_TEST_MORPH_EXTENSION to a built Chrome extension folder.',
+    timeout: 45_000,
+  }, async () => {
+    const { chromium } = await import('playwright');
+    const base = await runtime.ready;
+    const extension = path.join(directory, 'morph-extension');
+    cpSync(process.env.MIRROR_TEST_MORPH_EXTENSION, extension, { recursive: true });
+    const manifestPath = path.join(extension, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.host_permissions = [`${base.protocol}//${base.host}/*`];
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const browser = await chromium.launchPersistentContext(path.join(directory, 'morph-profile'), {
+      channel: 'chromium', headless: true, ignoreDefaultArgs: ['--disable-extensions'],
+      ...(process.env.MIRROR_TEST_CHROMIUM ? { executablePath: process.env.MIRROR_TEST_CHROMIUM } : {}),
+      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    });
+    try {
+      const serviceWorker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker', { timeout: 10_000 });
+      const page = await browser.newPage();
+      await page.goto(new URL('/sidepanel.html', serviceWorker.url()).href);
+      await page.evaluate(async (baseUrl) => {
+        const key = 'morph-state-v1';
+        const stored = (await chrome.storage.local.get(key))[key];
+        await chrome.storage.local.set({ [key]: { ...stored, settings: {
+          provider: 'openai-compatible', baseUrl, apiKey: 'fixture-owner', model: 'auto',
+        } } });
+      }, new URL('/v1', base).href);
+      await page.reload();
+      const requests = [];
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && request.url() === new URL('/v1/chat/completions', base).href) {
+          requests.push(request.postDataJSON());
+        }
+      });
+      await page.locator('#prompt').fill(browserReplayPrompt, { timeout: 10_000 });
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      const reply = page.locator('.message.assistant').last().frameLocator('.chat-html-frame').locator('#root');
+      await reply.filter({ hasText: 'Goodbye.' }).waitFor({ timeout: 15_000 });
+      const expected = answerFragments.join('');
+      assert.equal(await reply.textContent(), expected);
+      const messages = await page.evaluate(async () => (await chrome.storage.local.get('morph-state-v1'))['morph-state-v1'].messages);
+      assert.equal(messages.at(-1).content, expected);
+      const calls = messages.flatMap(message => message.toolCalls ?? []);
+      assert.deepEqual(calls.map(call => [call.name, call.status]), [['discover_browser_capabilities', 'complete']]);
+      assert.equal(requests.length, 2);
+      assert.equal(requests[1].stream, false);
+      assert.equal(requests[1].messages.at(-1).role, 'tool');
+    } finally {
+      await browser.close();
     }
   });
 

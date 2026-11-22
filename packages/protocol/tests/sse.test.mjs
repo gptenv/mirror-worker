@@ -470,7 +470,10 @@ test("cursor-tagged patch replays preserve the text from real repeated appends",
   feed({ type: "message_marker", marker: "progress" });
   assert.deepEqual(feed(first), []);
   assert.equal(feed({ c: 1, v: "ha" }).length, 1);
-  assert.equal(feed({ c: 1, v: "!" }).length, 1);
+  feed({ p: "/message/status", o: "replace", v: "in_progress" });
+  assert.deepEqual(feed({ c: 1, v: "ha" }), []);
+  assert.equal(reducer.status, "in_progress");
+  assert.equal(feed({ ...append, c: 1, v: "!" }).length, 1);
   assert.equal(feed({ v: "!" }).length, 1);
   assert.equal(feed({ v: "!" }).length, 1);
   const batch = { p: "", o: "patch", c: 2, v: [{ ...append, v: " done." }] };

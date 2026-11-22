@@ -278,12 +278,15 @@ export class ConversationStreamReducer {
     });
     if (event.kind === "patch") {
       // Applying the same append or batch twice can duplicate text. Skip only
-      // an identical retransmission of the most recent cursor-tagged patch.
-      // Distinct cursors and patches without a cursor may repeat text on purpose.
-      const trackReplay = Number.isSafeInteger(event.event.c) &&
-        (event.event.o === "append" || event.event.o === "patch");
-      if (trackReplay && payload === this.lastCursorPatch) return event;
-      this.lastCursorPatch = trackReplay ? payload : undefined;
+      // an identical retransmission of the last cursor-tagged content patch.
+      // Compare the original payload because an intervening status patch
+      // may have changed the inherited path and operation.
+      if (payload === this.lastCursorPatch) return event;
+      const { p, o, c } = event.event;
+      if (p !== "/message/status" || o !== "replace") {
+        const trackReplay = Number.isSafeInteger(c) && (o === "append" || o === "patch");
+        this.lastCursorPatch = trackReplay ? payload : undefined;
+      }
     }
     this.apply(event);
     if ((event.kind === "typed" || event.kind === "unknown") && isPlainObject(event.raw)) {
