@@ -52,11 +52,12 @@ test.describe('worker / local workerd acceptance', { timeout: 120_000 }, () => {
           assistant,
           ...answerFragments.flatMap((text, index) => {
             const statusBetweenCopies = index % 7 === 2;
-            const needsExplicitPath = index === 0 || statusBetweenCopies || index % 7 === 3;
+            const metadataBetweenCopies = index % 7 === 4;
+            const needsExplicitPath = index === 0 || statusBetweenCopies || metadataBetweenCopies || index % 7 === 3 || index % 7 === 5;
             const frame = { ...(needsExplicitPath ? patch : {}), c: index + 1, v: text };
-            return statusBetweenCopies
-              ? [frame, { p: '/message/status', o: 'replace', v: 'in_progress' }, frame]
-              : [frame, frame];
+            if (statusBetweenCopies) return [frame, { p: '/message/status', o: 'replace', v: 'in_progress' }, frame];
+            if (metadataBetweenCopies) return [frame, { p: '/message/metadata/model_slug', o: 'replace', v: 'fixture-model' }, frame];
+            return [frame, frame];
           }),
           { p: '/message/status', o: 'replace', v: 'finished_successfully' },
           '[DONE]',
