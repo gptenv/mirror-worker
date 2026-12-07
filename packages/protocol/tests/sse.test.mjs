@@ -482,6 +482,23 @@ test("cursor-tagged patch replays preserve the text from real repeated appends",
   assert.equal(reducer.text, "haha!!! done.");
 });
 
+test("metadata-only patches do not discard the last cursor replay marker", () => {
+  const reducer = new ConversationStreamReducer();
+  const append = { p: "/message/content/parts/0", o: "append", c: 4, v: " fragment" };
+  reducer.feed(JSON.stringify({
+    p: "", o: "add", v: { message: {
+      id: "metadata-replay", author: { role: "assistant" }, content: { parts: [""] },
+    } },
+  }));
+  reducer.feed(JSON.stringify(append));
+  reducer.drainEvents();
+  reducer.feed(JSON.stringify({ p: "/message/metadata/model_slug", o: "replace", v: "fixture-model" }));
+  assert.deepEqual(reducer.drainEvents().filter(event => event.kind === "assistant_text"), []);
+  reducer.feed(JSON.stringify(append));
+  assert.deepEqual(reducer.drainEvents().filter(event => event.kind === "assistant_text"), []);
+  assert.equal(reducer.text, " fragment");
+});
+
 test("partial and tool messages tolerate missing authors, content, and identifiers", () => {
   for (const message of [
     {}, { author: null, content: null }, { author: { role: "tool" } },

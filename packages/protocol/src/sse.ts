@@ -283,7 +283,8 @@ export class ConversationStreamReducer {
       // may have changed the inherited path and operation.
       if (payload === this.lastCursorPatch) return event;
       const { p, o, c } = event.event;
-      if (p !== "/message/status" || o !== "replace") {
+      const metadataOnly = p === "/message/metadata" || p.startsWith("/message/metadata/");
+      if ((p !== "/message/status" || o !== "replace") && !metadataOnly) {
         const trackReplay = Number.isSafeInteger(c) && (o === "append" || o === "patch");
         this.lastCursorPatch = trackReplay ? payload : undefined;
       }
