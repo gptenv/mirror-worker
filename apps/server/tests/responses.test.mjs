@@ -230,8 +230,8 @@ test("unsupported features fail before upstream access", async () => {
   }
 });
 test("official Responses API client fields are accepted for compatibility", async () => {
-  setup("passthrough-fields");
-  for (const extra of [{ tools: [] }, { previous_response_id: "resp_123" }, { background: true }, { tool_choice: "auto" }, { parallel_tool_calls: false }]) {
+  for (const [index, extra] of [{ tools: [] }, { previous_response_id: "resp_123" }, { background: true }, { tool_choice: "auto" }, { parallel_tool_calls: false }].entries()) {
+    setup(`passthrough-fields-${index}`);
     const res = await post({ input: "Hello", ...extra });
     assert.equal(res.status, 200, await res.clone().text());
     const body = await res.json();
