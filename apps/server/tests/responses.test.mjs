@@ -21,6 +21,28 @@ test("Responses stream by default and honors explicit opt-out", () => {
   assert.equal(ResponsesBody.parse({ input: "Hello" }).stream, true);
   assert.equal(ResponsesBody.parse({ input: "Hello", stream: false }).stream, false);
 });
+test("Responses accepts current official message phase and content extension fields", () => {
+  const parsed = ResponsesBody.parse({
+    model: "auto",
+    input: [
+      { type: "message", role: "assistant", phase: "final_answer", content: [
+        { type: "output_text", text: "Earlier answer", prompt_cache_breakpoint: { type: "default" } },
+      ] },
+      { type: "message", role: "user", content: [
+        { type: "input_text", text: "Continue", prompt_cache_breakpoint: { type: "default" } },
+      ] },
+    ],
+    reasoning: { effort: "medium", summary: "auto", context: "recent" },
+    tool_choice: "auto",
+    parallel_tool_calls: true,
+    include: ["reasoning.encrypted_content"],
+    prompt_cache_key: "client-cache-key",
+    text: { verbosity: "medium" },
+    client_metadata: { source: "desktop" },
+  });
+  assert.equal(parsed.input[0].phase, "final_answer");
+  assert.equal(responsesToCompletion(parsed).messages.at(-1).content[0].text, "Continue");
+});
 test("Responses input error messages handle Error and non-Error throws", () => {
   assert.equal(responsesInputErrorMessage(new Error("unsupported input")), "unsupported input");
   assert.equal(responsesInputErrorMessage("non-Error throw"), "Invalid Responses input");

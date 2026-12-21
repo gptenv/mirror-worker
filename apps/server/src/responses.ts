@@ -5,14 +5,18 @@ const InputMessage = z.object({
   type: z.literal("message").optional(),
   role: z.enum(["system", "developer", "user", "assistant"]),
   content: z.union([z.string(), z.array(z.union([
-    z.object({ type: z.literal("input_text"), text: z.string(), annotations: z.array(z.unknown()).optional(), logprobs: z.array(z.unknown()).optional() }).strict(),
-    z.object({ type: z.literal("output_text"), text: z.string(), annotations: z.array(z.unknown()).optional(), logprobs: z.array(z.unknown()).optional() }).strict(),
-    z.object({ type: z.literal("input_image"), image_url: z.string().optional(), file_id: z.string().optional(), detail: z.enum(["auto", "low", "high", "original"]).optional() }).strict().refine(part => Boolean(part.image_url || part.file_id), "input_image requires image_url or file_id"),
-    z.object({ type: z.literal("input_file"), file_data: z.string().optional(), file_url: z.string().optional(), file_id: z.string().optional(), filename: z.string().optional(), detail: z.enum(["auto", "low", "high"]).optional() }).strict().refine(part => Boolean(part.file_data || part.file_url || part.file_id), "input_file requires file_data, file_url, or file_id"),
+    // Input content parts have gained optional fields (for example
+    // prompt_cache_breakpoint) in the official OpenAPI schema. Preserve the
+    // fields we understand and tolerate the rest for client compatibility.
+    z.object({ type: z.literal("input_text"), text: z.string(), annotations: z.array(z.unknown()).optional(), logprobs: z.array(z.unknown()).optional() }).passthrough(),
+    z.object({ type: z.literal("output_text"), text: z.string(), annotations: z.array(z.unknown()).optional(), logprobs: z.array(z.unknown()).optional() }).passthrough(),
+    z.object({ type: z.literal("input_image"), image_url: z.string().optional(), file_id: z.string().optional(), detail: z.enum(["auto", "low", "high", "original"]).optional() }).passthrough().refine(part => Boolean(part.image_url || part.file_id), "input_image requires image_url or file_id"),
+    z.object({ type: z.literal("input_file"), file_data: z.string().optional(), file_url: z.string().optional(), file_id: z.string().optional(), filename: z.string().optional(), detail: z.enum(["auto", "low", "high"]).optional() }).passthrough().refine(part => Boolean(part.file_data || part.file_url || part.file_id), "input_file requires file_data, file_url, or file_id"),
   ])).min(1)]),
   id: z.string().optional(),
   status: z.enum(["in_progress", "completed", "incomplete"]).optional(),
-}).strict();
+  phase: z.enum(["commentary", "final_answer"]).nullable().optional(),
+}).passthrough();
 
 /** Deliberately explicit subset: never silently drop tools or state fields. */
 export const ResponsesBody = z.object({
