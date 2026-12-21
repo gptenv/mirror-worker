@@ -22,9 +22,17 @@ export const ResponsesBody = z.object({
   stream: z.boolean().default(true),
   store: z.boolean().default(true),
   metadata: z.record(z.string(), z.string()).optional(),
-  reasoning: z.object({ summary: z.enum(["auto", "concise", "detailed"]).optional() }).strict().optional(),
+  // The official Responses API has added reasoning controls over time. Mirror
+  // currently uses only `summary`; accept the remaining official controls so
+  // newer clients can talk to the endpoint, while preserving the subset we
+  // understand.
+  reasoning: z.object({ summary: z.enum(["auto", "concise", "detailed"]).optional() }).passthrough().optional(),
   max_output_tokens: z.number().int().positive().optional(),
-}).strict();
+  // Official clients may send fields such as tool_choice, parallel_tool_calls,
+  // include, prompt_cache_key, text, and client_metadata. The Responses adapter
+  // does not implement these controls yet, but must accept them for API
+  // compatibility instead of rejecting the whole request.
+}).passthrough();
 export type ResponsesRequest = z.infer<typeof ResponsesBody>;
 
 export function responsesInputErrorMessage(error: unknown): string {
