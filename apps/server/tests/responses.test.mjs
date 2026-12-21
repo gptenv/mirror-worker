@@ -43,6 +43,15 @@ test("Responses accepts current official message phase and content extension fie
   assert.equal(parsed.input[0].phase, "final_answer");
   assert.equal(responsesToCompletion(parsed).messages.at(-1).content[0].text, "Continue");
 });
+test("Responses accepts official refusal content in assistant history", () => {
+  const parsed = ResponsesBody.parse({ input: [
+    { type: "message", role: "assistant", status: "completed", content: [
+      { type: "refusal", refusal: "I cannot help with that request." },
+    ] },
+    { type: "message", role: "user", content: "Next question" },
+  ] });
+  assert.equal(responsesToCompletion(parsed).messages[0].content[0].text, "I cannot help with that request.");
+});
 test("Responses input error messages handle Error and non-Error throws", () => {
   assert.equal(responsesInputErrorMessage(new Error("unsupported input")), "unsupported input");
   assert.equal(responsesInputErrorMessage("non-Error throw"), "Invalid Responses input");

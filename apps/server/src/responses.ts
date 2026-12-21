@@ -10,6 +10,9 @@ const InputMessage = z.object({
     // fields we understand and tolerate the rest for client compatibility.
     z.object({ type: z.literal("input_text"), text: z.string(), annotations: z.array(z.unknown()).optional(), logprobs: z.array(z.unknown()).optional() }).passthrough(),
     z.object({ type: z.literal("output_text"), text: z.string(), annotations: z.array(z.unknown()).optional(), logprobs: z.array(z.unknown()).optional() }).passthrough(),
+    // The official OutputMessageContent union also permits refusal items in
+    // assistant history supplied back as Responses input.
+    z.object({ type: z.literal("refusal"), refusal: z.string() }).passthrough(),
     z.object({ type: z.literal("input_image"), image_url: z.string().optional(), file_id: z.string().optional(), detail: z.enum(["auto", "low", "high", "original"]).optional() }).passthrough().refine(part => Boolean(part.image_url || part.file_id), "input_image requires image_url or file_id"),
     z.object({ type: z.literal("input_file"), file_data: z.string().optional(), file_url: z.string().optional(), file_id: z.string().optional(), filename: z.string().optional(), detail: z.enum(["auto", "low", "high"]).optional() }).passthrough().refine(part => Boolean(part.file_data || part.file_url || part.file_id), "input_file requires file_data, file_url, or file_id"),
   ])).min(1)]),
@@ -57,6 +60,8 @@ function mapResponsesContent(content: Exclude<ResponsesMessageInput["content"], 
     let next: MappedContentPart;
     if (part.type === "input_text" || part.type === "output_text") {
       next = { type: "text", text: part.text };
+    } else if (part.type === "refusal") {
+      next = { type: "text", text: part.refusal };
     } else if (part.type === "input_image") {
       if (part.file_id) throw new Error("Responses input_image file_id is unsupported; provide image_url");
       next = { type: "image_url", image_url: { url: part.image_url!, ...(part.detail ? { detail: part.detail } : {}) } };
